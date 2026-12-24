@@ -1,0 +1,96 @@
+FICHIER
+
+
+
+QEWO (Quantum-Enhanced Weight Optimization) appliquée au contrôle d'un pendule
+inversé à n segments. Tout le code Python est dans ce fichier ; le circuit de
+Grover est dans Main.qs (Q#).
+
+    python qewo_pendule.py tester                       # auto-tests (aucune dépendance quantique)
+    python qewo_pendule.py entrainer                    # entraînement QEWO, circuit Q# (QDK)
+    python qewo_pendule.py entrainer --circuit emulation   # même circuit émulé en NumPy
+    python qewo_pendule.py entrainer --circuit qdk-complet # étape 5 entière exécutée en Q#
+    python qewo_pendule.py verifier-qsharp              # vérifie Main.qs contre la théorie (QDK requis)
+    python qewo_pendule.py evaluer                      # réseau entraîné vs PD vs sans commande
+    python qewo_pendule.py visualiser                   # animation pygame
+
+=================================================================================
+CORRESPONDANCE AVEC L'ALGORITHME DE L'ARTICLE (section III, étapes 1 à 8)
+=================================================================================
+ 1. Poids W^(t) tirés uniformément dans [-1, 1].                  -> Reseau.__init__
+    Réseau sans biais : h = tanh(W h_précédent).                  -> Reseau.forward
+ 2. Pour chaque couche t (strictement l'une après l'autre) et chaque poids :
+      a. sigma^t = écart-type des poids de la couche t ;
+      b. intervalle [w - alpha^t sigma^t, w + alpha^t sigma^t] ;
+      c. N candidats x_k = w - alpha sigma + k * 2 alpha sigma / (N-1).   -> candidats_poids
+ 3. Perte de CHAQUE candidat par une passe avant classique.        -> evaluer_candidats
+ 4. M = { k : L_k <= min(L) + tol_ratio * min(L) }, min(L) = plus petite perte
+    parmi les candidats.                                            -> ensemble_M
+ 5. Grover appliqué aux candidats de M pour trouver k* tel que L(x_k*) = min(L),
+    par la recherche de minimum de Ahuja-Kapoor décrite dans l'article : l'oracle
+    marque les états de valeur inférieure au minimum provisoire, on amplifie, on
+    mesure, le résultat devient le nouveau minimum provisoire, et on recommence
+    jusqu'à ne plus trouver de valeur plus basse.                   -> recherche_minimum_grover
+ 6. w <- x_k* (mise à jour inconditionnelle), min(L) <- L(x_k*).    -> entrainer
+ 7. alpha^t <- max(gamma_down alpha^t, alpha_min) si la perte baisse,
+              min(gamma_up   alpha^t, alpha_max) sinon.             -> entrainer
+ 8. Retour des poids optimisés.
+
+Paramètres de l'expérience 1 de l'article : 1 couche cachée de 32 neurones,
+N = 32 candidats (couche cachée) et 64 (sortie), alpha = 0.1, gamma_down = 0.95,
+gamma_up = 1.05, tol_ratio = 0.05 (cachée) et 0.1 (sortie), activation tanh,
+10 epochs, jeu de données séparé en 80 % d'entraînement / 20 % de test.
+
+=================================================================================
+CE QUE L'ARTICLE NE PRÉCISE PAS, ET LE CHOIX FAIT ICI (à citer dans le TIPE)
+=================================================================================
+ * Tâche : l'article classifie (softmax, entropie croisée). Ici la sortie est
+   tanh (couples normalisés) et la perte est le coût d'un épisode du pendule.
+ * Valeur initiale de min(L) : l'article dit « une valeur donnée (par ex. 5) ».
+   Elle sert ici de minimum provisoire initial de la recherche de minimum de
+   l'étape 5 ; elle doit dépasser toute perte atteignable (5 ne convient pas à
+   un coût de pendule), d'où MIN_L_INIT.
+ * alpha_min, alpha_max : mentionnés, sans valeur. Choix : 0.01 et 1.0.
+ * Mini-batch : l'article parle de mini-batchs sans taille. Ici un epoch = une
+   passe de mise à jour de tous les poids sur UN mini-batch d'épisodes.
+ * Les poids sont mis à jour l'un après l'autre : min(L) <- L(x_k*) n'est la
+   perte du réseau qu'avec des mises à jour séquentielles.
+ * A chaque epoch, min(L) est ré-évalué sur le nouveau mini-batch (les pertes de
+   lots différents ne sont pas comparables).
+ * Dropout (p = 0.2) et L2 : cités dans l'expérimentation, pas dans les étapes.
+   Pas de dropout (la perte d'un candidat deviendrait aléatoire). Le terme L2
+   de Frobenius est implémenté mais lambda = 0 (l'article ne donne pas lambda).
+ * Mesure invalide : le circuit peut mesurer un indice qui n'est pas marqué
+   (probabilité < 1, bruit). On relance (MAX_ESSAIS fois) ; sans mesure valide,
+   la recherche s'arrête sur le meilleur candidat déjà trouvé.
+ * Complexité : les N pertes sont évaluées classiquement AVANT le circuit
+   (étape 3 de l'article). Cette implémentation ne donne donc aucun gain de
+   temps sur l'entraînement complet ; elle exécute exactement les étapes de QEWO.
+
+
+
+
+PENDULE
+
+
+
+
+Pendule plan à n tiges uniformes articulées, la première fixée à un pivot.
+Angles ABSOLUS theta_i depuis la verticale descendante : theta = 0 en bas,
+theta = pi en haut (position à stabiliser).
+
+Lagrangien L = T - V avec, pour la tige k (centre de masse p_k) :
+    T = sum_k [ m_k |dp_k/dt|^2 / 2 + I_k omega_k^2 / 2 ],  I_k = m_k l_k^2 / 12
+    V = - sum_i g_i cos(theta_i),   g_i = g sum_{k>=i} m_k a_ki
+avec a_ki = l_i si i < k et l_k / 2 si i = k. On obtient :
+    M(theta) omega' + C(theta) omega^2 + g_i sin(theta_i) = Q
+    M_ij = c_ij cos(theta_i - theta_j) + I_i delta_ij,  c_ij = sum_{k>=max(i,j)} m_k a_ki a_kj
+    C_i  = sum_j c_ij sin(theta_i - theta_j) omega_j^2
+Actionneurs : un moteur à chaque articulation i (entre la tige i-1 et la tige i,
+l'articulation 0 étant le pivot), couple tau_i. La tige i reçoit +tau_i et la tige
+i-1 reçoit -tau_i, d'où Q = D^T tau avec Q_i = tau_i - tau_{i+1}. Le frottement
+visqueux s'applique à la vitesse RELATIVE des articulations : Q_f = -c D^T D omega.
+Intégration : Runge-Kutta d'ordre 4 (sous_pas pas par période de commande dt),
+couple constant sur chaque période. Avec 4 sous-pas l'erreur sur le coût d'un épisode
+est d'environ 1e-3 même pour une chute chaotique (mesuré contre 16 sous-pas).
+Toutes les méthodes acceptent des tableaux de forme (..., n).
