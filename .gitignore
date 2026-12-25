@@ -3,6 +3,7 @@ QsharpExe
 __pycache__
 a.out
 anciens_modeles
-version_hybride/annotations.txt
+version_hybride/annotations_py.txt
+version_hybride/annotations_qs.txt
 resultats
 resultats_test
